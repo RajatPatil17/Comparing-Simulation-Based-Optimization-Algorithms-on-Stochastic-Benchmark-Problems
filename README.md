@@ -13,7 +13,7 @@ Simulation_and_Modelling_Proj
 |
 ├──results.csv      # Raw experiment data (auto-generated)
 |
-└──figures/      # Covergence curves and comparison plots
+└──figures/      # Convergence curves and comparison plots
 
 ## Overview
 We compare xxx simulation-based optimization algorithms on xxx canonical stochastic benchmarks.
