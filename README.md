@@ -4,10 +4,15 @@ Rajat Prashant Patil, Lijing Quan
 ## Structure
 Simulation_and_Modelling_Proj
 ├──algorithm.py        # Simulation-based optimization algorithms
+|
 ├──analysis_plot.py      # Reads results.csv -> figures/
+|
 ├──benchmarks.py      #
+|
 ├──experiments.py      # Experiment runner -> results.csv
+|
 ├──results.csv      # Raw experiment data (auto-generated)
+|
 └──figures/      # Covergence curves and comparison plots
 
 ## Overview
