@@ -1,0 +1,226 @@
+
+import heapq
+import math
+from collections import defaultdict, deque
+from itertools import count
+
+import numpy as np
+
+
+
+def simulate_fcfs(next_interarrival, next_service,
+                  max_departures=None, horizon=None, warmup=0):
+    """
+    Event-driven single-server FCFS queue.
+
+    next_interarrival(), next_service() : callables returning the next X_i, Y_i.
+        next_interarrival may return math.inf (no further arrivals).
+    Stopping conditions (use one or both):
+        max_departures : stop right after this many departures
+        horizon        : schedule a stopping event E at this clock time
+    warmup : customer-average statistics skip the first `warmup` customers,
+             and time-average counters restart after the warmup-th departure.
+    """
+    clock = 0.0
+    busy = False
+    queue = deque()            # (customer id, arrival time) of waiting customers
+    in_service = None          # (customer id, arrival time) of customer in service
+    n_sys = 0                  # N(t)
+    cust_id = 0
+    departures = 0
+
+    seq = count()
+    events = []                # event list: (time, tie-break, kind)
+
+    def schedule(t, kind):
+        heapq.heappush(events, (t, next(seq), kind))
+
+    # statistical counters
+    area_n = area_q = area_busy = 0.0
+    time_in_state = defaultdict(float)
+    t_last = 0.0
+    t_start = 0.0
+    sum_w = sum_d = 0.0
+    n_w = n_d = 0
+
+    def start_service(cid, arr_time):
+        nonlocal busy, in_service, sum_d, n_d
+        busy = True
+        in_service = (cid, arr_time)
+        if cid > warmup:                       # delay D_i = start - A_i
+            sum_d += clock - arr_time
+            n_d += 1
+        schedule(clock + next_service(), "D")
+
+    x = next_interarrival()
+    if x < math.inf:
+        schedule(x, "A")
+    if horizon is not None:
+        schedule(horizon, "E")
+
+    while events:
+        t, _, kind = heapq.heappop(events)
+
+        # update time-average counters over [t_last, t] using the old state
+        dt = t - t_last
+        area_n += n_sys * dt
+        area_q += len(queue) * dt
+        area_busy += (1.0 if busy else 0.0) * dt
+        time_in_state[n_sys] += dt
+        t_last = clock = t
+
+        if kind == "E":
+            break
+
+        if kind == "A":
+            cust_id += 1
+            n_sys += 1
+            x = next_interarrival()
+            if x < math.inf:
+                schedule(clock + x, "A")
+            if not busy:
+                start_service(cust_id, clock)
+            else:
+                queue.append((cust_id, clock))
+
+        else:  # departure
+            cid, arr_time = in_service
+            n_sys -= 1
+            departures += 1
+            busy = False
+            in_service = None
+            if cid > warmup:                   # waiting time W_i = D_i - A_i
+                sum_w += clock - arr_time
+                n_w += 1
+            if queue:
+                start_service(*queue.popleft())
+            if departures == warmup:           # restart time-average counters
+                area_n = area_q = area_busy = 0.0
+                time_in_state = defaultdict(float)
+                t_start = clock
+            if max_departures is not None and departures >= max_departures:
+                break
+
+    T = t_last - t_start
+    return {
+        "W_bar": sum_w / n_w if n_w else float("nan"),    # avg time in system
+        "D_bar": sum_d / n_d if n_d else float("nan"),    # avg delay in queue
+        "N_bar": area_n / T if T > 0 else float("nan"),   # time-avg number in system
+        "Nq_bar": area_q / T if T > 0 else float("nan"),  # time-avg number in queue
+        "utilization": area_busy / T if T > 0 else float("nan"),
+        "p_n": {n: v / T for n, v in time_in_state.items()},
+        "n_departures": departures,
+        "T_observed": T,
+    }
+
+
+
+def exp_stream(rng, rate, block=1024):
+    """Endless stream of Exp(rate) variates via the inverse-transform method."""
+    while True:
+        u = 1.0 - rng.random(block)      # U(0,1], avoids log(0)
+        for x in -np.log(u) / rate:
+            yield float(x)
+
+
+
+class MM1Queue:
+    def __init__(self, lam=4.0, c_s=2.0, c_h=10.0,
+                 mu_min=4.5, mu_max=15.0,
+                 n_customers=5000, warmup=500):
+        assert mu_min > lam, "lower bound must keep the queue stable"
+        self.lam, self.c_s, self.c_h = lam, c_s, c_h
+        self.mu_min, self.mu_max = mu_min, mu_max
+        self.n_customers, self.warmup = n_customers, warmup
+        self.dim = 1
+        self.bounds = (mu_min, mu_max)
+
+    # helpers shared by the optimizers
+    def clip(self, mu):
+        return float(np.clip(mu, self.mu_min, self.mu_max))
+
+    def sample_initial(self, rng):
+        return float(rng.uniform(self.mu_min, self.mu_max))
+
+    # one replication: X ~ Exp(lam), Y ~ Exp(mu), stop after n_customers departures
+    def simulate(self, mu, rng):
+        mu = self.clip(mu)
+        # separate streams for arrivals and services, so a fixed seed gives
+        # common random numbers across different values of mu
+        s_arr, s_srv = rng.integers(0, 2**32, size=2)
+        arr = exp_stream(np.random.default_rng(s_arr), self.lam)
+        srv = exp_stream(np.random.default_rng(s_srv), mu)
+        out = simulate_fcfs(lambda: next(arr), lambda: next(srv),
+                            max_departures=self.n_customers,
+                            warmup=self.warmup)
+        # time-average number in system estimates L, so cost = c_s*mu + c_h*N_bar
+        return self.c_s * mu + self.c_h * out["N_bar"]
+
+    # output analysis: independent replications (Sec. 5.4)
+    def replicate(self, mu, n_reps=5, rng=None, seed=None):
+        if rng is None:
+            rng = np.random.default_rng(seed)
+        ys = np.array([self.simulate(mu, rng) for _ in range(n_reps)])
+        se = ys.std(ddof=1) / math.sqrt(n_reps) if n_reps > 1 else float("nan")
+        return float(ys.mean()), float(se)
+
+    def evaluate(self, mu, rng=None, seed=None, n_reps=1):
+        """Noisy objective: mean over n_reps independent replications."""
+        return self.replicate(mu, n_reps, rng, seed)[0]
+
+    # ground truth, for validation and optimality-gap plots only
+    def true_cost(self, mu):
+        mu = self.clip(mu)
+        return self.c_s * mu + self.c_h * self.lam / (mu - self.lam)
+
+    @property
+    def optimum(self):
+        mu_star = self.clip(self.lam + math.sqrt(self.c_h * self.lam / self.c_s))
+        return mu_star, self.true_cost(mu_star)
+
+
+
+def validate_against_notes():
+    """Reproduce the worked example in the Chapter 1 notes (Sec. 4 and 5)."""
+    X = [55, 32, 24, 40, 12, 29]
+    Y = [43, 36, 34, 16, 25, 19]
+
+    def streams():
+        xi, yi = iter(X), iter(Y)
+        return (lambda: next(xi, math.inf)), (lambda: next(yi))
+
+    # first stopping condition: after 3 departures
+    r1 = simulate_fcfs(*streams(), max_departures=3)
+    print("Stop after 3 departures:  W = %.4f (notes: 49)   D = %.4f (notes: 12.75)"
+          % (r1["W_bar"], r1["D_bar"]))
+    assert abs(r1["W_bar"] - 49) < 1e-9 and abs(r1["D_bar"] - 12.75) < 1e-9
+
+    # second stopping condition: horizon T = 180
+    r2 = simulate_fcfs(*streams(), horizon=180)
+    print("Horizon T = 180:  N = %.5f (notes: 193/180 = %.5f)" % (r2["N_bar"], 193 / 180))
+    print("                  Nq = %.5f (notes: 68/180 = %.5f)" % (r2["Nq_bar"], 68 / 180))
+    print("                  util = %.5f (notes: 125/180 = %.5f)" % (r2["utilization"], 125 / 180))
+    print("                  P(N=2) = %.5f (notes: 58/180 = %.5f)" % (r2["p_n"][2], 58 / 180))
+    assert abs(r2["N_bar"] - 193 / 180) < 1e-9
+    assert abs(r2["Nq_bar"] - 68 / 180) < 1e-9
+    assert abs(r2["utilization"] - 125 / 180) < 1e-9
+    assert abs(r2["p_n"][2] - 58 / 180) < 1e-9
+    print("Matches the worked example in the notes.\n")
+
+
+if __name__ == "__main__":
+    validate_against_notes()
+
+    prob = MM1Queue()
+    mu_star, f_star = prob.optimum
+    print(f"Analytic optimum: mu* = {mu_star:.4f}, f(mu*) = {f_star:.4f}\n")
+
+    rng = np.random.default_rng(0)
+    print(f"{'mu':>6} {'true f':>10} {'sim mean':>10} {'std err':>10}")
+    for mu in [5.0, 7.0, mu_star, 11.0, 14.0]:
+        m, se = prob.replicate(mu, n_reps=30, rng=rng)
+        print(f"{mu:6.2f} {prob.true_cost(mu):10.3f} {m:10.3f} {se:10.3f}")
+
+    # common random numbers: same seed -> same stream for every mu
+    print("\nCRN check (same seed, 3 mu values):",
+          [round(prob.evaluate(m, seed=1), 3) for m in (7.0, 8.47, 10.0)])
