@@ -1,0 +1,13 @@
+check,item,statistic,p_value,passed,detail
+ks,Interarrival times,0.0142,0.2662,True,n=5000
+ks,Service times,0.0072,0.9550,True,n=5000
+ks,Interarrival times (antithetic),0.0142,0.2662,True,n=5000
+ks,Service times (antithetic),0.0072,0.9550,True,n=5000
+chi_square,Demand per period,27.3038,0.0978,True,n=5000
+chi_square,Demand per period (antithetic),19.8800,0.4018,True,n=5000
+warmup,typical,371.00,,False,customers~1484; tail_mean=1.0416
+warmup,heavy_traffic,1919.00,,False,customers~7676; tail_mean=3.8359
+ci,mm1,26.0258,,True,lower=25.8055; upper=26.2461; analytical=26.0000
+ci_coverage,mm1,0.9400,,True,100 intervals of 30 reps
+ci,inventory_sS,28.1445,,True,lower=28.0460; upper=28.2430; analytical=28.1226
+ci_coverage,inventory_sS,0.9400,,True,100 intervals of 30 reps
